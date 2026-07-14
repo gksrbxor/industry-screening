@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>① 업종 스크리닝</h1>
+<p class="hint">업종명과 업종코드 접두어를 넣고 파이프라인을 실행하면, 매출액 순위표가 나옵니다.</p>
+
+<div class="card">
+    <div class="row">
+        <div>
+            <label>업종명</label>
+            <input type="text" id="industry" placeholder="예: 식료품">
+        </div>
+        <div>
+            <label>업종코드 접두어 (쉼표구분)</label>
+            <input type="text" id="prefixes" placeholder="예: 2042,271">
+        </div>
+        <div style="flex:0;">
+            <button type="button" class="secondary" onclick="openDiscover()">업종코드 모르면: 대표기업으로 탐색</button>
+        </div>
+    </div>
+
+    <div id="discover-box" style="display:none; margin-top:14px; padding-top:14px; border-top:1px solid #eee;">
+        <label>대표 기업 이름 (쉼표로 구분, 예: 농심, 오뚜기, 삼양식품)</label>
+        <div class="row">
+            <div><input type="text" id="discover-names"></div>
+            <div style="flex:0;"><button type="button" onclick="runDiscover()">조회</button></div>
+        </div>
+        <div id="discover-result" style="margin-top:8px;"></div>
+    </div>
+
+    <div class="row" style="margin-top:16px;">
+        <button type="button" id="run-btn" onclick="runPipeline()">업체 조회</button>
+        <button type="button" class="secondary" onclick="loadRanking()">결과 새로고침</button>
+        <button type="button" class="secondary" onclick="exportCsv()" style="display:inline-flex; align-items:center; gap:6px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M4 3.5C4 2.67157 4.67157 2 5.5 2H15L20 7V20.5C20 21.3284 19.3284 22 18.5 22H5.5C4.67157 22 4 21.3284 4 20.5V3.5Z" fill="#1D6F42"/>
+                <path d="M15 2L20 7H16C15.4477 7 15 6.55228 15 6V2Z" fill="#F0F6F1"/>
+                <text x="12" y="17.5" text-anchor="middle" font-size="8.5" font-weight="700" font-family="Arial, sans-serif" fill="#FFFFFF">X</text>
+            </svg>
+            엑셀 내보내기
+        </button>
+    </div>
+    <div class="status" id="status"></div>
+    <div id="log" style="display:none;"></div>
+</div>
+
+<div class="card">
+    <div id="no-result-box" style="display:none; margin-bottom:12px; padding:12px; background:#fef3c7; border-radius:6px;">
+        검색어와 일치하는 결과가 없어요. 다른 이름(유사어)으로 스캔된 데이터일 수 있어요 —
+        대표 기업 이름을 넣으면 실제 업종코드로 다시 대조해서 찾아드려요.
+        <div class="row" style="margin-top:8px;">
+            <div><input type="text" id="similar-company" placeholder="예: 삼성전자"></div>
+            <div style="flex:0;"><button type="button" onclick="findSimilar()">비슷한 업종 찾기</button></div>
+        </div>
+        <div class="status" id="similar-status"></div>
+    </div>
+    <table id="ranking-table">
+        <thead><tr><th>순위</th><th>회사명</th><th>카테고리</th><th style="text-align:right;">매출액(원)</th><th>기준연도</th></tr></thead>
+        <tbody></tbody>
+    </table>
+</div>
+
+<script>
+function openDiscover() {
+    const box = document.getElementById('discover-box');
+    box.style.display = box.style.display === 'none' ? 'block' : 'none';
+}
+
+function escapeHtml(s) {
+    const div = document.createElement('div');
+    div.textContent = s == null ? '' : String(s);
+    return div.innerHTML;
+}
+
+async function runDiscover() {
+    const names = document.getElementById('discover-names').value;
+    const resultEl = document.getElementById('discover-result');
+    resultEl.innerHTML = '<div class="status">조회 중...</div>';
+    const resp = await fetch('/screening/discover', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({names: names})
+    });
+    const data = await resp.json();
+
+    if (data.error) {
+        resultEl.innerHTML = `<div class="status" style="color:#b91c1c;">${escapeHtml(data.error)}</div>`;
+        return;
+    }
+
+    let html = '';
+
+    if (data.entries && data.entries.length) {
+        html += '<div style="display:flex; flex-direction:column; gap:6px;">';
+        for (const e of data.entries) {
+            if (e.error) {
+                html += `<div>${escapeHtml(e.corp_name)} — 조회 실패: ${escapeHtml(e.error)}</div>`;
+            } else {
+                const listed = e.listed ? '상장' : '비상장';
+                html += `<div>${escapeHtml(e.corp_name)} — 업종코드 <strong>${escapeHtml(e.induty_code)}</strong> (${listed})</div>`;
+            }
+        }
+        html += '</div>';
+    }
+
+    if (data.not_found && data.not_found.length) {
+        html += `<div class="hint" style="margin-top:6px;">찾지 못함: ${escapeHtml(data.not_found.join(', '))}</div>`;
+    }
+
+    if (data.recommended) {
+        html += `<div style="margin-top:8px;">추천 업종코드 접두어: <strong>${escapeHtml(data.recommended)}</strong> (자동으로 입력했어요)</div>`;
+        document.getElementById('prefixes').value = data.recommended;
+    } else if (data.distribution && data.distribution.length) {
+        html += '<div class="hint" style="margin-top:8px;">회사마다 업종코드가 달라서 자동 추천이 어려워요. 3자리 기준 분포:</div>';
+        html += '<div style="display:flex; flex-direction:column; gap:2px;">';
+        for (const [code, count] of data.distribution) {
+            html += `<div>${escapeHtml(code)}: ${count}곳</div>`;
+        }
+        html += '</div>';
+    }
+
+    resultEl.innerHTML = html || '<div class="hint">수집된 업종코드가 없습니다.</div>';
+}
+
+let pollTimer = null;
+
+async function runPipeline() {
+    const industry = document.getElementById('industry').value.trim();
+    const prefixes = document.getElementById('prefixes').value.trim();
+    if (!industry || !prefixes) { alert('업종명과 업종코드 접두어를 모두 입력하세요.'); return; }
+
+    document.getElementById('run-btn').disabled = true;
+    document.getElementById('status').textContent = '실행 중...';
+    const logEl = document.getElementById('log');
+    logEl.textContent = '';
+
+    const resp = await fetch('/screening/run', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({industry: industry, prefixes: prefixes})
+    });
+    const data = await resp.json();
+    const runId = data.run_id;
+
+    pollTimer = setInterval(() => pollLog(runId, industry), 1000);
+}
+
+async function pollLog(runId, industry) {
+    const resp = await fetch('/screening/logs/' + runId);
+    const data = await resp.json();
+    const logEl = document.getElementById('log');
+    logEl.textContent = data.lines.join('\n');
+    logEl.scrollTop = logEl.scrollHeight;
+
+    if (data.done) {
+        clearInterval(pollTimer);
+        document.getElementById('run-btn').disabled = false;
+        document.getElementById('status').textContent = data.returncode === 0 ? '완료' : '실패 (로그 확인)';
+        if (data.returncode === 0) loadRanking(industry);
+    }
+}
+
+async function loadRanking(industryArg) {
+    const industry = industryArg || document.getElementById('industry').value.trim();
+    if (!industry) { alert('업종명을 입력하세요.'); return; }
+    document.getElementById('status').textContent = '조회 중...';
+    const resp = await fetch('/screening/ranking?industry=' + encodeURIComponent(industry));
+    const data = await resp.json();
+    const rows = data.rows || [];
+    renderRankingTable(rows);
+    document.getElementById('no-result-box').style.display = rows.length === 0 ? 'block' : 'none';
+    document.getElementById('similar-status').textContent = '';
+    if (data.error) {
+        document.getElementById('status').textContent = '실패: ' + data.error;
+    } else if (data.ai_used && data.matched_categories && data.matched_categories.length) {
+        document.getElementById('status').textContent =
+            `"${industry}"와 정확히 일치하는 업종은 없어서, AI가 유사 업종으로 찾았어요: ${data.matched_categories.join(', ')}`;
+    } else if (data.ai_used) {
+        document.getElementById('status').textContent = `"${industry}"와 관련된 업종을 찾지 못했어요.`;
+    } else {
+        document.getElementById('status').textContent = '';
+    }
+}
+
+function renderRankingTable(rows) {
+    const tbody = document.querySelector('#ranking-table tbody');
+    tbody.innerHTML = '';
+    rows.forEach((r, i) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${i+1}</td><td>${r.corp_name}</td><td>${r.category}</td><td style="text-align:right;">${r.revenue.toLocaleString()}</td><td>${r.year}</td>`;
+        tbody.appendChild(tr);
+    });
+}
+
+async function findSimilar() {
+    const company = document.getElementById('similar-company').value.trim();
+    if (!company) { alert('대표 기업 이름을 입력하세요.'); return; }
+    const statusEl = document.getElementById('similar-status');
+    statusEl.textContent = '조회 중...';
+    const resp = await fetch('/screening/find_similar', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({company: company})
+    });
+    const data = await resp.json();
+    if (data.error) {
+        statusEl.textContent = '실패: ' + data.error;
+        return;
+    }
+    if (data.rows.length === 0) {
+        statusEl.textContent = `${data.rep_company}의 업종코드는 ${data.induty_code}인데, 이 코드로 스크리닝된 데이터가 아직 없어요. 접두어 "${data.prefix}"로 파이프라인을 먼저 실행하세요.`;
+        return;
+    }
+    statusEl.textContent = `${data.rep_company}(업종코드 ${data.induty_code}) 기준으로 ${data.rows.length}건 찾았어요. 업종코드 접두어는 "${data.prefix}"예요 — 나중에 이 접두어로 바로 검색해도 됩니다.`;
+    renderRankingTable(data.rows);
+}
+
+function exportCsv() {
+    const industry = document.getElementById('industry').value.trim();
+    if (!industry) { alert('업종명을 입력하세요.'); return; }
+    window.location = '/screening/export?industry=' + encodeURIComponent(industry);
+}
+</script>
+{% endblock %}

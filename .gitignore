@@ -1,0 +1,18 @@
+# DB (개인 API키로 생성되는 데이터 — 각자 실행하면 새로 만들어짐)
+screening.db
+
+# 실행 로그
+launchd_stdout.log
+launchd_stderr.log
+app_launch.log
+
+# 내보내기 결과물 (개인 조회 결과)
+*_ranking.csv
+*_ranking.xlsx
+
+# 파이썬
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store

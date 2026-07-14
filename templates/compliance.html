@@ -1,0 +1,329 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>③ 전자상거래법 점검</h1>
+<p class="hint">
+    채널 URL 페이지 텍스트를 가져온 뒤, {% if ai_available %}"AI 자동판정 실행"으로 Gemini가 초안 판정을 채워주면{% else %}(Gemini API 키를 등록하면 AI가 초안 판정을 채워줄 수 있어요 — 지금은 미등록 상태){% endif %} 사람이 검토·수정 후 저장합니다.<br>
+    ※ store_url 그대로 가져옵니다 — 정확한 점검을 하려면 URL을 이용약관/환불정책 페이지로 등록하세요.
+</p>
+
+<div class="card">
+    <h3 style="margin-top:0;">업종 상위 10곳 자동판정</h3>
+    <p class="hint">
+        업종명을 넣으면, 매출 상위 10곳의 판매채널을 자동으로 확보(자사몰 우선,
+        없으면 자동검색·등록)한 뒤 페이지 텍스트 수집과 AI 조문판정까지 한 번에 실행합니다.<br>
+        ※ 자사몰이 없는 회사는 순위 순으로 최대 3곳까지만 플랫폼 채널(스마트스토어 → 쿠팡)로 대체하고, 그 이상은 건너뜁니다.<br>
+        ※ 정확히 일치하는 업종명이 없으면 AI가 DB에 있는 업종 중 비슷한 걸 찾아드려요.<br>
+        ※ 본사 홈페이지가 쇼핑몰이 아니라 회사소개 사이트로 보이면, AI가 실제 판매 브랜드/계열사를 찾아서 자동으로 대신 점검합니다.
+    </p>
+    <div class="row">
+        <div><input type="text" id="auto-industry" placeholder="예: 화장품"></div>
+        <div style="flex:0;"><button type="button" onclick="runAutoJudgeTop()">자동판정 실행</button></div>
+        <div style="flex:0;">
+            <button type="button" class="secondary" onclick="exportAutoJudgeTop()" style="display:inline-flex; align-items:center; gap:6px;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M4 3.5C4 2.67157 4.67157 2 5.5 2H15L20 7V20.5C20 21.3284 19.3284 22 18.5 22H5.5C4.67157 22 4 21.3284 4 20.5V3.5Z" fill="#1D6F42"/>
+                    <path d="M15 2L20 7H16C15.4477 7 15 6.55228 15 6V2Z" fill="#F0F6F1"/>
+                    <text x="12" y="17.5" text-anchor="middle" font-size="8.5" font-weight="700" font-family="Arial, sans-serif" fill="#FFFFFF">X</text>
+                </svg>
+                엑셀로 내보내기
+            </button>
+        </div>
+    </div>
+    <div class="status" id="auto-judge-status"></div>
+    <div id="auto-judge-results" style="margin-top:10px;"></div>
+</div>
+
+<div class="card">
+    <h3 style="margin-top:0;">회사 검색해서 바로 판정</h3>
+    <p class="hint">업종·순위 상관없이, DB에 있는 아무 회사나 이름으로 검색해서 채널 확보부터 AI 판정까지 바로 실행합니다.</p>
+    <div class="row" style="position:relative;">
+        <div>
+            <input type="text" id="company-search-input" placeholder="회사명 입력 (예: 오뚜기)" onkeyup="searchJudgeCompany()">
+            <div id="company-search-results" style="position:absolute; z-index:10; background:#fff; border:1px solid #ddd; border-radius:6px; max-height:220px; overflow-y:auto; width:100%; box-shadow:0 2px 8px rgba(0,0,0,0.08);"></div>
+        </div>
+        <div style="flex:0;"><button type="button" onclick="runAutoJudgeCompany()">판정 실행</button></div>
+    </div>
+    <div class="status" id="company-judge-status"></div>
+    <div id="company-judge-results" style="margin-top:10px;"></div>
+</div>
+
+<div class="card">
+    <div class="row">
+        <div>
+            <label>점검할 채널</label>
+            <select id="channel-select" onchange="onSelectChannel()">
+                <option value="">-- 선택 --</option>
+                {% for c in channel_records %}
+                <option value="{{ c.channel_record_id }}">{{ c.corp_name }} - {{ c.channel }} ({{ c.store_url }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div style="flex:0;">
+            <button type="button" onclick="fetchPage()">페이지 텍스트 가져오기</button>
+        </div>
+        <div style="flex:0;">
+            <button type="button" class="secondary" onclick="downloadDocx()">원문 워드로 다운로드</button>
+        </div>
+    </div>
+    <div class="status" id="fetch-status"></div>
+    <textarea id="raw-text" style="display:none;"></textarea>
+</div>
+
+<div class="card">
+    <div class="row" style="align-items:center;">
+        <h3 style="margin:0; flex:1;">조문별 판정</h3>
+        <button type="button" onclick="runAiJudge()" {% if not ai_available %}disabled title="로그인 화면에서 Gemini API 키를 등록하면 사용할 수 있어요"{% endif %}>AI 자동판정 실행</button>
+    </div>
+    <div class="status" id="ai-judge-status"></div>
+    <div class="article-row" style="font-weight:600; color:#374151; margin-top:8px;">
+        <div>조문</div><div>조문 내용</div><div>판정</div><div>요약</div>
+    </div>
+    <div id="article-list"></div>
+    <p class="hint" style="margin-top:10px;">AI 판정은 초안입니다 — 저장하기 전에 반드시 검토·수정하세요.</p>
+    <button type="button" style="margin-top:6px;" onclick="saveJudgments()">판정 저장 (사람 확정)</button>
+</div>
+
+<script>
+const ARTICLES = {{ articles | tojson }};
+let currentChannelId = null;
+
+function escapeHtml(s) {
+    const div = document.createElement('div');
+    div.textContent = s == null ? '' : String(s);
+    return div.innerHTML;
+}
+
+function renderArticles() {
+    const list = document.getElementById('article-list');
+    list.innerHTML = '';
+    ARTICLES.forEach(a => {
+        const row = document.createElement('div');
+        row.className = 'article-row';
+        row.innerHTML = `
+            <div>${a.article_code}</div>
+            <div>${a.article_desc}</div>
+            <div>
+                <select data-code="${a.article_code}" class="status-select">
+                    <option value="">-</option>
+                    <option value="R">R(위반소지)</option>
+                    <option value="Y">Y(확인필요)</option>
+                    <option value="W">W(정상)</option>
+                </select>
+            </div>
+            <div><input type="text" data-code="${a.article_code}" class="summary-input" style="width:100%;"></div>
+        `;
+        list.appendChild(row);
+    });
+}
+renderArticles();
+
+function onSelectChannel() {
+    currentChannelId = document.getElementById('channel-select').value;
+    document.getElementById('raw-text').value = '';
+    document.getElementById('fetch-status').textContent = '';
+    document.querySelectorAll('.status-select').forEach(el => el.value = '');
+    document.querySelectorAll('.summary-input').forEach(el => el.value = '');
+    if (currentChannelId) loadJudgments();
+}
+
+async function loadJudgments() {
+    const resp = await fetch('/compliance/judgments?channel_record_id=' + encodeURIComponent(currentChannelId));
+    const data = await resp.json();
+    document.getElementById('raw-text').value = data.raw_text || '';
+    data.judgments.forEach(j => {
+        const sel = document.querySelector(`.status-select[data-code="${j.article_code}"]`);
+        const inp = document.querySelector(`.summary-input[data-code="${j.article_code}"]`);
+        if (sel) sel.value = j.status;
+        if (inp) inp.value = j.ai_summary || '';
+    });
+}
+
+async function fetchPage() {
+    if (!currentChannelId) { alert('먼저 채널을 선택하세요.'); return; }
+    document.getElementById('fetch-status').textContent = '가져오는 중...';
+    const resp = await fetch('/compliance/fetch', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({channel_record_id: currentChannelId})
+    });
+    const data = await resp.json();
+    if (data.error) {
+        document.getElementById('fetch-status').textContent = '실패: ' + data.error;
+        return;
+    }
+    document.getElementById('fetch-status').textContent = `완료 (${data.length.toLocaleString()}자, 저장됨 — 원문은 "원문 워드로 다운로드"로 확인)`;
+    document.getElementById('raw-text').value = data.text;
+}
+
+function downloadDocx() {
+    if (!currentChannelId) { alert('먼저 채널을 선택하세요.'); return; }
+    window.location = '/compliance/download_docx?channel_record_id=' + encodeURIComponent(currentChannelId);
+}
+
+async function runAiJudge() {
+    if (!currentChannelId) { alert('먼저 채널을 선택하세요.'); return; }
+    const raw = document.getElementById('raw-text').value;
+    if (!raw) { alert("먼저 '페이지 텍스트 가져오기'로 텍스트를 확보하세요."); return; }
+    const statusEl = document.getElementById('ai-judge-status');
+    statusEl.textContent = 'Gemini에게 판정 요청 중... (몇 초 걸릴 수 있어요)';
+    const resp = await fetch('/compliance/ai_judge', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({channel_record_id: currentChannelId})
+    });
+    const data = await resp.json();
+    if (data.error) {
+        statusEl.textContent = '실패: ' + data.error;
+        return;
+    }
+    statusEl.textContent = `AI 초안 판정 ${data.judged}건 완료 — 검토 후 저장하세요.`;
+    data.results.forEach(r => {
+        const sel = document.querySelector(`.status-select[data-code="${r.article_code}"]`);
+        const inp = document.querySelector(`.summary-input[data-code="${r.article_code}"]`);
+        if (sel) sel.value = r.status;
+        if (inp) inp.value = r.summary || '';
+    });
+}
+
+async function saveJudgments() {
+    if (!currentChannelId) { alert('먼저 채널을 선택하세요.'); return; }
+    const items = [];
+    document.querySelectorAll('.status-select').forEach(sel => {
+        const code = sel.dataset.code;
+        const status = sel.value;
+        if (!status) return;
+        const summary = document.querySelector(`.summary-input[data-code="${code}"]`).value;
+        items.push({article_code: code, status: status, summary: summary});
+    });
+    const resp = await fetch('/compliance/save', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({channel_record_id: currentChannelId, items: items})
+    });
+    const data = await resp.json();
+    alert(`${data.saved}개 조문 판정을 저장했습니다.`);
+}
+
+function ensureChannelOption(r) {
+    if (!r.channel_record_id) return;
+    const sel = document.getElementById('channel-select');
+    for (const opt of sel.options) {
+        if (opt.value === r.channel_record_id) return;
+    }
+    const opt = document.createElement('option');
+    opt.value = r.channel_record_id;
+    opt.textContent = `${r.corp_name} - ${r.channel} (${r.store_url})`;
+    sel.appendChild(opt);
+}
+
+function jumpToChannel(channelRecordId) {
+    const sel = document.getElementById('channel-select');
+    sel.value = channelRecordId;
+    onSelectChannel();
+    document.getElementById('article-list').scrollIntoView({behavior: 'smooth'});
+}
+
+function renderJudgeResultsTable(results, resultsEl) {
+    let html = '<table style="width:100%; border-collapse:collapse;"><thead><tr>' +
+        (results.some(r => r.rank != null) ? '<th style="text-align:left; padding:6px 4px;">순위</th>' : '') +
+        '<th style="text-align:left; padding:6px 4px;">회사명</th>' +
+        '<th style="text-align:left; padding:6px 4px;">채널</th>' +
+        '<th style="text-align:left; padding:6px 4px;">판정 요약</th>' +
+        '<th style="padding:6px 4px;"></th></tr></thead><tbody>';
+    const showRank = results.some(r => r.rank != null);
+    for (const r of results) {
+        ensureChannelOption(r);
+        let summary;
+        if (r.error) {
+            summary = `<span style="color:#b91c1c;">${escapeHtml(r.error)}</span>`;
+        } else if (r.judgments && r.judgments.length) {
+            const counts = {R: 0, Y: 0, W: 0};
+            r.judgments.forEach(j => { if (counts[j.status] !== undefined) counts[j.status]++; });
+            summary = `R ${counts.R} · Y ${counts.Y} · W ${counts.W}`;
+        } else {
+            summary = '-';
+        }
+        const detailBtn = r.channel_record_id
+            ? `<button type="button" class="secondary" onclick="jumpToChannel('${r.channel_record_id}')">상세보기</button>`
+            : '';
+        html += `<tr style="border-top:1px solid #eee;">
+            ${showRank ? `<td style="padding:6px 4px;">${r.rank ?? ''}</td>` : ''}
+            <td style="padding:6px 4px;">${escapeHtml(r.corp_name)}</td>
+            <td style="padding:6px 4px;">${escapeHtml(r.channel || '-')}</td>
+            <td style="padding:6px 4px;">${summary}</td>
+            <td style="padding:6px 4px;">${detailBtn}</td>
+        </tr>`;
+    }
+    html += '</tbody></table>';
+    resultsEl.innerHTML = html;
+}
+
+async function runAutoJudgeTop() {
+    const industry = document.getElementById('auto-industry').value.trim();
+    if (!industry) { alert('업종명을 입력하세요.'); return; }
+    const statusEl = document.getElementById('auto-judge-status');
+    const resultsEl = document.getElementById('auto-judge-results');
+    statusEl.textContent = '상위 10곳 채널 확보 + 페이지 수집 + AI 판정 진행 중... (검색·수집이 섞여 있어 다소 걸릴 수 있어요)';
+    resultsEl.innerHTML = '';
+    const resp = await fetch('/compliance/auto_judge_top', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({industry: industry, top_n: 10})
+    });
+    const data = await resp.json();
+    if (data.error) {
+        statusEl.textContent = '실패: ' + data.error;
+        return;
+    }
+    let statusMsg = `완료 (${data.results.length}곳)`;
+    if (data.ai_used && data.matched_categories && data.matched_categories.length) {
+        statusMsg += ` — "${industry}"와 정확히 일치하는 업종이 없어서 AI가 유사 업종으로 찾았어요: ${data.matched_categories.join(', ')}`;
+    }
+    statusEl.textContent = statusMsg;
+    renderJudgeResultsTable(data.results, resultsEl);
+}
+
+function exportAutoJudgeTop() {
+    const industry = document.getElementById('auto-industry').value.trim();
+    if (!industry) { alert('업종명을 입력하세요.'); return; }
+    window.location = '/compliance/export_top?industry=' + encodeURIComponent(industry) + '&top_n=10';
+}
+
+let companySearchSelectedId = null;
+
+async function searchJudgeCompany() {
+    const q = document.getElementById('company-search-input').value.trim();
+    const listEl = document.getElementById('company-search-results');
+    if (!q) { listEl.innerHTML = ''; return; }
+    const resp = await fetch('/channels/search?q=' + encodeURIComponent(q));
+    const rows = await resp.json();
+    listEl.innerHTML = '';
+    rows.slice(0, 20).forEach(r => {
+        const div = document.createElement('div');
+        div.textContent = r.corp_name;
+        div.style.cssText = 'padding:6px 8px; cursor:pointer; border-bottom:1px solid #f0f0f0;';
+        div.onclick = () => {
+            companySearchSelectedId = r.company_id;
+            document.getElementById('company-search-input').value = r.corp_name;
+            listEl.innerHTML = '';
+        };
+        listEl.appendChild(div);
+    });
+}
+
+async function runAutoJudgeCompany() {
+    if (!companySearchSelectedId) { alert('검색 결과에서 회사를 선택하세요.'); return; }
+    const statusEl = document.getElementById('company-judge-status');
+    const resultsEl = document.getElementById('company-judge-results');
+    statusEl.textContent = '채널 확보 + 페이지 수집 + AI 판정 진행 중...';
+    resultsEl.innerHTML = '';
+    const resp = await fetch('/compliance/auto_judge_company', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({company_id: companySearchSelectedId})
+    });
+    const data = await resp.json();
+    if (data.error) {
+        statusEl.textContent = '실패: ' + data.error;
+        return;
+    }
+    statusEl.textContent = `완료 (${data.results.length}건)`;
+    renderJudgeResultsTable(data.results, resultsEl);
+}
+</script>
+{% endblock %}
